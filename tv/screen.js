@@ -180,12 +180,10 @@ function rowItems(apps, rules) {
   return row;
 }
 
-// "Friday 20 November · ☀ 28° Lagos", leaving out what is not known.
+// "Friday 20 November · Lagos", leaving out town when not known (weather is on its own card).
 function dateLineText(d, weather, town) {
-  var line = dateLine(d), extra = [];
-  if (weather) extra.push((weatherIcon(weather.code) ? weatherIcon(weather.code) + " " : "") + weather.now + "°");
-  if (town) extra.push(town);
-  return extra.length ? line + " · " + extra.join(" ") : line;
+  var line = dateLine(d);
+  return town ? line + " · " + town : line;
 }
 
 // Where the ring goes when the row is redrawn: the first button until the guest has pressed a key,
