@@ -3,24 +3,12 @@
 var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 var REFRESH_MS = 5 * 60 * 1000;
+var RETRY_MS = 30 * 1000;
 
 // "2026-11-21" as a local calendar day (new Date("2026-11-21") would be UTC midnight and can shift a day).
 function calendarDay(iso) {
   var p = String(iso).split("-");
   return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
-}
-
-// "Saturday 21 – Tuesday 24 November"; both months across a month end; both years across a year end.
-function formatStay(checkIn, checkOut) {
-  var a = calendarDay(checkIn), b = calendarDay(checkOut);
-  var sameYear = a.getFullYear() === b.getFullYear();
-  var sameMonth = sameYear && a.getMonth() === b.getMonth();
-  var start = DAYS[a.getDay()] + " " + a.getDate();
-  if (!sameMonth) start += " " + MONTHS[a.getMonth()];
-  if (!sameYear) start += " " + a.getFullYear();
-  var end = DAYS[b.getDay()] + " " + b.getDate() + " " + MONTHS[b.getMonth()];
-  if (!sameYear) end += " " + b.getFullYear();
-  return start + " – " + end;
 }
 
 // WMO weather code (Open-Meteo) -> a short word.
@@ -42,16 +30,17 @@ function clockText(d) {
   return d.getHours() + ":" + ("0" + d.getMinutes()).slice(-2);
 }
 
-// A kept answer, minus the guest once their check-out day has passed, so an old guest is never
-// shown to the next one while the script cannot be reached. today: "YYYY-MM-DD".
-function stillShowable(answer, today) {
+// A kept answer, minus everything about the stay once it has ended, so an old guest is never shown to
+// the next one while the script cannot be reached. The script says when the stay ends (endsAt); an
+// older script does not, and then the check-out day counts. today: "YYYY-MM-DD"; nowMs: epoch ms.
+function stillShowable(answer, today, nowMs) {
   if (!answer) return null;
-  if (!(answer.guest && answer.guest.checkOut < today)) return answer;
+  if (!answer.guest) return answer;
+  if (answer.endsAt ? nowMs < answer.endsAt : answer.guest.checkOut >= today) return answer;
   var out = {};
   for (var k in answer) if (Object.prototype.hasOwnProperty.call(answer, k)) out[k] = answer[k];
   out.guest = null;
-  if ("wifi" in out) out.wifi = null;
-  if ("checkoutTime" in out) out.checkoutTime = null;
+  ["endsAt", "wifi", "checkoutTime", "help"].forEach(function (k) { if (k in out) out[k] = null; });
   return out;
 }
 
@@ -99,19 +88,6 @@ function dateLine(d) {
   return DAYS[d.getDay()] + " " + d.getDate() + " " + MONTHS[d.getMonth()];
 }
 
-// WMO weather code -> a small icon, in the same groups as weatherLabel.
-function weatherIcon(code) {
-  if (code === 0) return "☀";
-  if (code === 1 || code === 2) return "⛅";
-  if (code === 3) return "☁";
-  if (code === 45 || code === 48) return "🌫";
-  if (code >= 51 && code <= 67) return "🌧";
-  if (code >= 80 && code <= 82) return "🌦";
-  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "❄";
-  if (code >= 95 && code <= 99) return "⛈";
-  return "";
-}
-
 // QR rows of "1"/"0" -> an SVG, one square per dark module, with the standard 4-module quiet border.
 function qrSvg(rows) {
   if (!rows || !rows.length) return "";
@@ -132,6 +108,7 @@ var APP_BUTTONS = [
   { pkg: "com.netflix.ninja", name: "Netflix" },
   { pkg: "com.amazon.amazonvideo.livingroom", name: "Prime Video" },
   { pkg: "com.apple.atve.androidtv.appletv", name: "Apple TV" },
+  { pkg: "com.stremio.one", name: "Stremio" },
 ];
 
 // TVOS.apps() JSON -> the buttons to draw: only APP_BUTTONS the TV has, in APP_BUTTONS order.
@@ -171,13 +148,20 @@ function remoteKey(e) {
   return null;
 }
 
-// ---- house rules, town ----
+// ---- house rules, help, town ----
 
-// The row: a House rules button first when there are rules, then the app buttons.
-function rowItems(apps, rules) {
+// The row: House rules first when there are rules, then the apps, then Help when there is any.
+function rowItems(apps, rules, help) {
   var row = rules && rules.length ? [{ kind: "rules", name: "House rules" }] : [];
   (apps || []).forEach(function (b) { row.push({ kind: "app", pkg: b.pkg, name: b.name, banner: b.banner }); });
+  if (help) row.push({ kind: "help", name: "Help" });
   return row;
+}
+
+// The ring is on the row, or on the Wi-Fi card above it.
+function nextZone(zone, key, hasWifi) {
+  if (key === "ArrowUp" && hasWifi) return "wifi";
+  return key === "ArrowDown" ? "row" : zone;
 }
 
 // "Friday 20 November · Lagos", leaving out town when not known (weather is on its own card).
@@ -198,7 +182,7 @@ function focusAfterRedraw(oldRow, oldFocus, newRow, touched) {
   return 0;
 }
 
-// The rules panel scrolls: Down and Up move by a step, between 0 and the most it can scroll.
+// A long panel scrolls: Down and Up move by a step, between 0 and the most it can scroll.
 function scrollRules(top, key, max, step) {
   if (max <= 0) return 0;
   if (key === "ArrowDown") return Math.min(top + step, max);
@@ -210,10 +194,6 @@ function rulesHint(top, max) {
   return top < max ? "More below · press Down" : "Press Back to close";
 }
 
-function rulesColumns(rules) {
-  return rules && rules.length > 6 ? 2 : 1;
-}
-
 // Reload only when this page knows its own version and a different, well-formed one is published.
 function needsReload(current, published) {
   var v = published && published.v;
@@ -223,13 +203,13 @@ function needsReload(current, published) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    rowItems: rowItems, dateLineText: dateLineText, rulesColumns: rulesColumns, focusAfterRedraw: focusAfterRedraw,
+    rowItems: rowItems, dateLineText: dateLineText, nextZone: nextZone, focusAfterRedraw: focusAfterRedraw,
     scrollRules: scrollRules, rulesHint: rulesHint,
     needsReload: needsReload, remoteKey: remoteKey,
     APP_BUTTONS: APP_BUTTONS, appButtons: appButtons, moveFocus: moveFocus,
-    formatStay: formatStay, weatherLabel: weatherLabel, clockText: clockText, stillShowable: stillShowable,
+    weatherLabel: weatherLabel, clockText: clockText, stillShowable: stillShowable,
     greeting: greeting, stayLine: stayLine, checkoutLine: checkoutLine, dateLine: dateLine,
-    weatherIcon: weatherIcon, qrSvg: qrSvg,
+    qrSvg: qrSvg,
   };
 }
 
@@ -241,7 +221,7 @@ var shownTime = "";
 function drawClock() {
   var t = clockText(new Date());
   if (t === shownTime) return;
-  if (shownTime) render(current);   // a new minute: greeting and date line follow
+  if (shownTime && show()) refresh();   // a new minute: the greeting and date follow; a stay just ended: ask who is next
   shownTime = t;
   var c = $("clock");
   c.innerHTML = "";
@@ -282,8 +262,15 @@ function render(answer) {
   $("wifi-qr").innerHTML = qr;
   $("wifi-name").textContent = wifi ? wifi.name : "";
   $("wifi-card").hidden = !qr;
+  $("wifi-tip").hidden = !(wifi && wifi.password);
+  hasWifi = !!qr;
+  if (!hasWifi) zone = "row";
+  $("wifi-qr-large").innerHTML = qr;
+  $("wifi-full-name").textContent = wifi ? wifi.name : "";
+  $("wifi-password").textContent = (wifi && wifi.password) || "";
+  $("wifi-password-part").hidden = !(wifi && wifi.password);
 
-  setRules(answer && answer.rules);
+  setRowContent(answer && answer.rules, answer && answer.help);
 
   $("weather-card").hidden = !w;
   if (w) {
@@ -293,13 +280,16 @@ function render(answer) {
   }
 }
 
-// ---- the row: House rules, then the apps (only inside the Guest TV app) ----
+// ---- the row: House rules, the apps, Help (only inside the Guest TV app) ----
 var appList = [];    // from TVOS.apps(), re-read every 5 minutes
 var rules = [];      // from the script's answer
-var row = [];        // what is on screen: rowItems(appList, rules)
+var help = null;     // from the script's answer
+var row = [];        // what is on screen: rowItems(appList, rules, help)
 var rowFocus = 0;    // which one has the gold ring
 var drawnKey = null;
-var panelOpen = false;
+var openKind = null;   // the open panel: "rules", "help", "wifi" or null
+var zone = "row";      // where the ring is: "row" or "wifi"
+var hasWifi = false;
 var touched = false;   // the guest has pressed a key on the row
 
 function readApps() {
@@ -312,16 +302,26 @@ function readApps() {
   drawRow();
 }
 
-function setRules(next) {
-  rules = Array.isArray(next) ? next.filter(function (r) { return typeof r === "string"; }) : [];
+function setRowContent(nextRules, nextHelp) {
+  rules = Array.isArray(nextRules) ? nextRules.filter(function (r) { return typeof r === "string"; }) : [];
+  help = nextHelp || null;
+  fillRules();
+  fillHelp();
   drawRow();
-  if (panelOpen) { fillPanel(); showHint(); }
-  if (panelOpen && !rules.length) closePanel();
+  var filled = { rules: rules.length > 0, help: !!help, wifi: hasWifi };
+  if (openKind && !filled[openKind]) closePanel();
+  if (openKind) fillHeading();
+  markFocus();
 }
+
+var ICONS = {
+  rules: '<rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.8.4-1.1 1-1.1 1.8M12 16.8v.1"/>',
+};
 
 function drawRow() {
   var inApp = !!window.TVOS;
-  var next = inApp ? rowItems(appList, rules) : [];
+  var next = inApp ? rowItems(appList, rules, help) : [];
   var key = next.map(function (i) { return i.kind + (i.pkg || "") + (i.banner || ""); }).join();
   if (key === drawnKey) return;
   rowFocus = focusAfterRedraw(row, rowFocus, next, touched);
@@ -330,13 +330,14 @@ function drawRow() {
   var el = $("apps");
   el.innerHTML = "";
   el.classList.toggle("many", row.length > 4);
+  el.classList.toggle("full", row.length > 6);
   row.forEach(function (it) {
     var b = document.createElement("div");
-    if (it.kind === "rules") {
-      b.className = "app rules-btn";
+    if (it.kind !== "app") {
+      b.className = "app info-btn";
       var icon = document.createElement("i");   // a list icon, drawn (not an emoji, which some TVs lack)
       icon.innerHTML = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
-        '<rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>';
+        ICONS[it.kind] + '</svg>';
       var t = document.createElement("span");
       t.textContent = it.name;
       b.appendChild(icon);
@@ -365,45 +366,84 @@ function drawRow() {
 
 function markFocus() {
   var els = $("apps").childNodes;
-  for (var i = 0; i < els.length; i++) els[i].classList.toggle("focus", i === rowFocus && !panelOpen);
+  for (var i = 0; i < els.length; i++) els[i].classList.toggle("focus", i === rowFocus && zone === "row" && !openKind);
+  $("wifi-card").classList.toggle("focus", zone === "wifi" && !openKind);
 }
 
-function fillPanel() {
-  var place = current && current.place;
-  $("rules-place").textContent = place || "";
-  $("rules-place").hidden = !place;
+function add(parent, tag, className, text) {
+  var el = document.createElement(tag);
+  el.className = className;
+  el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+
+function fillRules() {
   var list = $("rules-list");
   list.innerHTML = "";
-  list.classList.toggle("two", rulesColumns(rules) === 2);
-  rules.forEach(function (r) {
-    var li = document.createElement("li");
-    li.textContent = r;
-    list.appendChild(li);
-  });
+  rules.forEach(function (r) { add(list, "li", "", r); });
+}
+
+function fillHelp() {
+  var box = $("help-body");
+  box.innerHTML = "";
+  if (!help) return;
+  var m = help.manager, items = help.items || [];
+  box.classList.toggle("both", !!m && items.length > 0);
+  if (m) {
+    var who = add(box, "div", "manager", "");
+    add(who, "div", "label", "Site manager");
+    if (m.name) add(who, "div", "manager-name", m.name);
+    if (m.phone) add(who, "div", "manager-phone", m.phone);
+    if (m.hours) add(who, "div", "small", m.hours);
+    var qr = qrSvg(m.qr);
+    if (qr) {
+      add(who, "div", "qr", "").innerHTML = qr;
+      add(who, "div", "small", "Scan to message on WhatsApp");
+    }
+  }
+  if (items.length) {
+    var tips = add(box, "div", "tips", "");
+    add(tips, "div", "label", "How things work");
+    items.forEach(function (it) {
+      var tip = add(tips, "div", "tip", "");
+      if (it.title) add(tip, "h3", "", it.title);
+      if (it.text) add(tip, "p", "", it.text);
+    });
+  }
+}
+
+function fillHeading() {
+  var place = current && current.place;
+  $("panel-place").textContent = place || "";
+  $("panel-place").hidden = !place;
+  $("panel-title").textContent = { rules: "House rules", help: "Help", wifi: "Wi-Fi" }[openKind];
+  showHint();
 }
 
 function scrollMax() {
-  var box = $("rules-scroll");
+  var box = $("panel-scroll");
   return Math.max(0, box.scrollHeight - box.clientHeight);
 }
 
 function showHint() {
-  $("rules-hint").textContent = rulesHint($("rules-scroll").scrollTop, scrollMax() - 1);
+  $("panel-hint").textContent = rulesHint($("panel-scroll").scrollTop, scrollMax() - 1);
 }
 
-function openPanel() {
-  if (!rules.length) return;
-  fillPanel();
-  panelOpen = true;
-  $("rules-panel").hidden = false;
-  $("rules-scroll").scrollTop = 0;
-  showHint();
+function openPanel(kind) {
+  openKind = kind;
+  $("panel").hidden = false;
+  $("rules-list").hidden = kind !== "rules";
+  $("help-body").hidden = kind !== "help";
+  $("wifi-body").hidden = kind !== "wifi";
+  $("panel-scroll").scrollTop = 0;
+  fillHeading();
   markFocus();
 }
 
 function closePanel() {
-  panelOpen = false;
-  $("rules-panel").hidden = true;
+  openKind = null;
+  $("panel").hidden = true;
   markFocus();
 }
 
@@ -413,45 +453,72 @@ function onKey(e) {
   if (!k) return;
   e.preventDefault();
   touched = true;
-  if (panelOpen) {
+  if (k === "Enter" && e.repeat) return;   // OK held down
+  if (openKind) {
     if (k === "Enter") closePanel();   // Left and Right do nothing while it is open
     if (k === "ArrowUp" || k === "ArrowDown") {
-      var box = $("rules-scroll");
+      var box = $("panel-scroll");
       box.scrollTop = scrollRules(box.scrollTop, k, scrollMax(), Math.round(box.clientHeight / 3));
       showHint();
     }
     return;
   }
+  if (k === "Enter" && zone === "wifi") return openPanel("wifi");
   if (k === "Enter") {
     var it = row[rowFocus];
     if (!it) return;
-    if (it.kind === "rules") openPanel();
+    if (it.kind !== "app") openPanel(it.kind);
     else if (window.TVOS && typeof window.TVOS.launch === "function") window.TVOS.launch(it.pkg);
     return;
   }
-  rowFocus = moveFocus(rowFocus, k, row.length);
+  zone = nextZone(zone, k, hasWifi);
+  if (zone === "row") rowFocus = moveFocus(rowFocus, k, row.length);
   markFocus();
 }
 
 // The Guest TV app passes a short press of Back to the page here (MainActivity: window.tv.back()).
 if (typeof window !== "undefined") {
   window.tv = window.tv || {};
-  window.tv.back = function () { if (panelOpen) closePanel(); };
+  window.tv.back = function () { if (openKind) closePanel(); };
 }
 
-// The last good answer. Shown again while the script cannot be reached, until the guest's stay ends.
+// The last good answer, also kept in the TV's storage for a restart. Shown again while the script
+// cannot be reached, until the guest's stay ends; then the stay is removed from storage too.
+var KEPT = "guest-tv-lite.last";
 var lastGood = null;
+function keep(answer) {
+  lastGood = answer;
+  try { localStorage.setItem(KEPT, JSON.stringify(answer)); } catch (e) {}
+}
+
+function readKept() {
+  try { return JSON.parse(localStorage.getItem(KEPT)); } catch (e) { return null; }
+}
+
+// True when the stay on screen has just ended.
 function show() {
-  render(stillShowable(lastGood, isoToday(new Date())));
+  var now = new Date();
+  var left = stillShowable(lastGood, isoToday(now), now.getTime());
+  var ended = left !== lastGood;
+  if (ended) keep(left);
+  render(left);
+  return ended;
+}
+
+var refreshTimer = null;
+function refreshIn(ms) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, ms);
 }
 
 function refresh() {
   var url = (window.LITE && window.LITE.scriptUrl) || "";
   if (!url || url.indexOf("PASTE_") === 0) return;
+  refreshIn(REFRESH_MS);
   fetch(url, { cache: "no-store" })
     .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-    .then(function (answer) { if (answer && !answer.error) lastGood = answer; })
-    .catch(function () {})
+    .then(function (answer) { if (!answer || answer.error) throw new Error("no answer"); keep(answer); })
+    .catch(function () { refreshIn(RETRY_MS); })
     .then(show);
 }
 
@@ -476,7 +543,8 @@ function checkVersion() {
 }
 
 function start() {
-  render(null);
+  lastGood = readKept();
+  show();
   readApps();
   document.addEventListener("keydown", onKey);
   var ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
@@ -484,14 +552,17 @@ function start() {
     drawClock();
     setInterval(drawClock, 1000);
   });
-  setInterval(show, 60 * 1000);
   window.addEventListener("resize", function () { shownTime = ""; drawClock(); });
   refresh();
-  setInterval(refresh, REFRESH_MS);
   setInterval(readApps, REFRESH_MS);   // an app installed or removed shows up within 5 minutes
   setInterval(checkVersion, REFRESH_MS);
   // Android freezes Guest TV while another app is in front, so also check soon after the page starts
   // and whenever it comes back into view, not only every 5 minutes.
   setTimeout(checkVersion, 10 * 1000);
-  document.addEventListener("visibilitychange", function () { if (!document.hidden) checkVersion(); });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) return;
+    show();
+    refresh();
+    checkVersion();
+  });
 }

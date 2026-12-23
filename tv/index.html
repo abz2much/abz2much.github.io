@@ -1,15 +1,15 @@
 <!doctype html>
 <html lang="en-GB">
 <head>
-<meta name="lite-version" content="cc11400">
+<meta name="lite-version" content="2ae5c68">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Welcome</title>
-<link rel="stylesheet" href="style.css?v=cc11400">
+<link rel="stylesheet" href="style.css?v=2ae5c68">
 </head>
 <body>
 <div class="scene" aria-hidden="true">
-  <img src="photo.jpg?v=cc11400" alt="">
+  <img src="photo.jpg?v=2ae5c68" alt="">
   <div class="shade"></div>
 </div>
 
@@ -33,6 +33,7 @@
       <div class="label">Wi-Fi</div>
       <div class="big" id="wifi-name"></div>
       <div class="small">Scan with your camera to join</div>
+      <div class="small wifi-tip" id="wifi-tip" hidden>Press Up, then OK, for the password</div>
     </div>
   </div>
   <div class="card glass" id="weather-card" hidden>
@@ -44,17 +45,32 @@
 
 <div class="apps" id="apps" hidden></div>
 
-<div class="rules-panel" id="rules-panel" hidden>
-  <div class="rules-box glass">
-    <div class="eyebrow" id="rules-place" hidden></div>
-    <h2>House rules</h2>
-    <div class="rules-scroll" id="rules-scroll"><ul id="rules-list"></ul></div>
-    <div class="rules-hint" id="rules-hint">Press Back to close</div>
+<div class="panel" id="panel" hidden>
+  <div class="panel-box glass">
+    <div class="eyebrow" id="panel-place" hidden></div>
+    <h2 id="panel-title"></h2>
+    <div class="panel-scroll" id="panel-scroll">
+      <ul id="rules-list" hidden></ul>
+      <div class="help" id="help-body" hidden></div>
+      <div class="wifi-view" id="wifi-body" hidden>
+        <div class="qr" id="wifi-qr-large"></div>
+        <div>
+          <div class="label">Network</div>
+          <div class="wifi-value" id="wifi-full-name"></div>
+          <div id="wifi-password-part" hidden>
+            <div class="label">Password</div>
+            <div class="wifi-value" id="wifi-password"></div>
+            <div class="small">Scan with your camera, or type the password.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="panel-hint" id="panel-hint"></div>
   </div>
 </div>
 
-<script src="config.js?v=cc11400"></script>
-<script src="screen.js?v=cc11400"></script>
+<script src="config.js?v=2ae5c68"></script>
+<script src="screen.js?v=2ae5c68"></script>
 <script>start();</script>
 </body>
 </html>
